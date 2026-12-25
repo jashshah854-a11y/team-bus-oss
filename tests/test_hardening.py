@@ -14,7 +14,7 @@ import sys
 import tempfile
 import threading
 import unittest
-from contextlib import redirect_stdout
+from contextlib import closing, redirect_stdout
 
 ROOT = pathlib.Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT))
@@ -126,6 +126,25 @@ class IdentityTests(Base):
         self.assertNotIn("for bob only", self.cli("alice", "history", "bob")[1])
         # Counts are not secret: `who` still shows bob's unread mail to alice.
         self.assertIn("bob · agent · test · offline · heartbeat never · 1 unread", self.cli("alice", "who")[1])
+
+    def test_prepared_mail_reads_follow_current_permissions(self):
+        self.bus.sql("""INSERT INTO team_messages (from_member, to_member, body, idempotency_key)
+                        VALUES ('alice', 'bob', 'sent', 'a'), ('boss', 'alice', 'received', 'b'),
+                               ('boss', 'bob', 'other', 'c')""")
+        self.bus.sql("""INSERT INTO team_messages_archive
+                            (seq, from_member, to_member, body, kind, state, idempotency_key, created_at)
+                        SELECT seq + 100, from_member, to_member, body, kind, 'done', idempotency_key, created_at
+                        FROM team_messages""")
+        with closing(self.bus.connect_as('alice')) as conn, conn.cursor() as cur:
+            cur.execute("""PREPARE visible_mail AS SELECT 'hot', body FROM team_messages
+                           UNION ALL SELECT 'archive', body FROM team_messages_archive""")
+            for role, bodies in [('member', ['sent', 'received']),
+                                 ('service', ['sent', 'received', 'other']),
+                                 ('member', ['sent', 'received'])]:
+                self.bus.sql("UPDATE team_members SET role = %s WHERE name = 'alice'", (role,))
+                cur.execute('EXECUTE visible_mail')
+                self.assertCountEqual(cur.fetchall(), [(store, body) for store in ('hot', 'archive')
+                                                      for body in bodies])
 
     def test_only_an_owner_posts_directives(self):
         self.assertIn("only an owner may post a directive",

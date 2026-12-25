@@ -492,13 +492,19 @@ END $$;
 
 ALTER TABLE public.team_messages ENABLE ROW LEVEL SECURITY;
 DROP POLICY IF EXISTS team_messages_read ON public.team_messages;
+-- These STABLE lookups depend only on the login and the statement snapshot.
+-- Scalar subqueries let PostgreSQL evaluate them once per statement.
 CREATE POLICY team_messages_read ON public.team_messages FOR SELECT
-  USING (public.teambus_can_read_all() OR from_member = public.teambus_reader() OR to_member = public.teambus_reader());
+  USING ((SELECT public.teambus_can_read_all())
+      OR from_member = (SELECT public.teambus_reader())
+      OR to_member = (SELECT public.teambus_reader()));
 
 ALTER TABLE public.team_messages_archive ENABLE ROW LEVEL SECURITY;
 DROP POLICY IF EXISTS team_messages_archive_read ON public.team_messages_archive;
 CREATE POLICY team_messages_archive_read ON public.team_messages_archive FOR SELECT
-  USING (public.teambus_can_read_all() OR from_member = public.teambus_reader() OR to_member = public.teambus_reader());
+  USING ((SELECT public.teambus_can_read_all())
+      OR from_member = (SELECT public.teambus_reader())
+      OR to_member = (SELECT public.teambus_reader()));
 
 -- Wake deliveries: dispatcher bookkeeping, for owner/service members only.
 ALTER TABLE public.team_wake_deliveries ENABLE ROW LEVEL SECURITY;
