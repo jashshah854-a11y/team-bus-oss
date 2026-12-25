@@ -4,6 +4,9 @@ All notable changes to this project are listed here. The format follows [Keep a 
 
 ## [Unreleased]
 
+### CI
+- Run the PostgreSQL test matrix on pull requests, main, tags and manual dispatch. A topic branch can use a draft pull request to start automatic checks before review.
+
 ### Security
 - Identity is enforced by the database. Each member connects with its own login role, mapped in `team_members.db_role`; every write goes through `teambus_*` functions in the new `api.sql`, and `grants.sql` no longer gives the runtime role INSERT or UPDATE. A member can no longer impersonate another, rewrite message or fact history, bypass a recipient's hold or refuse policy, or change another member's policy.
 - Only members with `role = 'owner'` can post directives. `role = 'service'` lets the dispatcher and dead-man switch read all mail.
