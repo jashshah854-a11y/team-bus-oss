@@ -9,3 +9,6 @@ _package-probe*/
 state/
 teambus.config.json
 *.jsonl
+spool/
+dispatcher.env
+*.env

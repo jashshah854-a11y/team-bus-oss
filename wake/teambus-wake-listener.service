@@ -1,0 +1,21 @@
+[Unit]
+Description=Team Bus instant-wake listener (LISTEN/NOTIFY fast path for new messages)
+After=network-online.target teambus-dispatcher.service
+Wants=network-online.target
+
+[Service]
+Type=simple
+# install-wake-listener.sh replaces the @...@ placeholders with this
+# checkout's path, the invoking user and the python3 on PATH.
+User=@USER@
+WorkingDirectory=@DIR@
+ExecStart=@PYTHON@ @DIR@/wake/wake_listener.py --config @DIR@/teambus.config.json
+# The listening connection must reach Postgres directly or through a
+# session-mode pooler; LISTEN/NOTIFY does not survive transaction
+# pooling. If your database is only reachable through a tunnel, start
+# the tunnel before this unit and point the config at its local port.
+Restart=always
+RestartSec=5
+
+[Install]
+WantedBy=multi-user.target

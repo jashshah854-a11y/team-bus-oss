@@ -40,6 +40,9 @@ Usage:
   teambus.py [--config PATH] [--json] tasks [owner | --all]
   teambus.py [--config PATH] compact --older-than 90d [--dry-run] [--export FILE.jsonl.gz]
   teambus.py [--config PATH] [--json] history <member|key> [--limit N]
+  teambus.py [--config PATH] journal heartbeat --seq N
+  teambus.py [--config PATH] journal outcome --seq N --outcome completed|failed [--note TEXT]
+  teambus.py [--config PATH] [--json] journal show [--seq N]
 
 Config (JSON): {"member": "alice", "db": {...}} where db.transport is one of
   "pg-direct"  Direct psycopg2: host, port, dbname, user, password_file.
@@ -52,6 +55,7 @@ The DB password is never printed.
 """
 import difflib
 import json
+from datetime import datetime, timezone
 import os
 import sys
 import time
@@ -82,6 +86,58 @@ def poke_dispatcher():
         os.utime(POKE_PATH, None)
     except Exception:
         pass
+
+
+# Execution journal: an append-only local record of claim starts, worker
+# heartbeats, renewals and durable outcomes, keyed by message seq. The store
+# alone cannot answer "did the worker that lost its lease finish the work?";
+# the journal can. A supervisor (tools/journal_keeper.py, or a dispatcher
+# supervision tick) reads it to renew leases for live workers and to
+# reconcile rows whose worker finished after losing its lease.
+# Journal writes are best-effort: a journal failure must never break a bus
+# operation, so every write is wrapped and silent on error. The journal is a
+# local file: it only exists on the machine where the CLI runs, and the
+# claim tokens it records must be treated like credentials (the file lives
+# under state/, which .gitignore excludes).
+JOURNAL_PATH = os.environ.get(
+    "TEAMBUS_JOURNAL_PATH",
+    os.path.join(os.path.dirname(os.path.abspath(__file__)),
+                 "state", "execution-journal.jsonl"))
+
+
+def journal_append(record):
+    """Append one record to the execution journal. Never raises."""
+    try:
+        record = dict(record)
+        record.setdefault("ts", time.time())
+        record.setdefault("ts_iso", datetime.now(timezone.utc).isoformat())
+        os.makedirs(os.path.dirname(JOURNAL_PATH), exist_ok=True)
+        with open(JOURNAL_PATH, "a") as f:
+            f.write(json.dumps(record) + "\n")
+    except Exception:
+        pass
+
+
+def journal_records(seq=None):
+    """Read journal records (oldest first), optionally filtered by seq.
+    Returns [] when the journal does not exist or a line is unreadable."""
+    out = []
+    try:
+        with open(JOURNAL_PATH) as f:
+            for line in f:
+                line = line.strip()
+                if not line:
+                    continue
+                try:
+                    rec = json.loads(line)
+                except Exception:
+                    continue
+                if seq is not None and rec.get("seq") != seq:
+                    continue
+                out.append(rec)
+    except OSError:
+        return []
+    return out
 
 
 # ---------------------------------------------------------------- output
@@ -338,6 +394,9 @@ def cmd_claim(cfg, frm=None, seq=None):
         note("inbox empty for %s (nothing claimable)" % cfg.get("member"))
         return 0
     seq, frm, kind, body, token, until, attempt = row
+    journal_append({"event": "start", "seq": seq, "member": cfg.get("member"),
+                    "attempt": attempt, "token": str(token),
+                    "lease_until": until.isoformat(), "source": "cli"})
     emit("team-message", {"from": frm, "kind": kind, "id": seq, "state": "claimed",
                           "token": str(token), "lease_until": until.isoformat(),
                           "attempt": attempt}, body)
@@ -348,20 +407,53 @@ def cmd_claim(cfg, frm=None, seq=None):
 
 def cmd_renew(cfg, seq, token, minutes):
     until = api(cfg, "teambus_renew", seq, token, minutes, fetch="value")
+    journal_append({"event": "renew", "seq": seq, "member": cfg.get("member"),
+                    "lease_until": until.isoformat(), "source": "cli"})
     print("renewed seq=%d until %s" % (seq, until.isoformat(timespec="seconds")))
     return 0
 
 
 def cmd_done(cfg, seq, token=None):
     api(cfg, "teambus_done", seq, token, fetch="value")
+    journal_append({"event": "outcome", "seq": seq, "member": cfg.get("member"),
+                    "outcome": "completed", "source": "store-done"})
     print("done seq=%d" % seq)
     return 0
 
 
 def cmd_fail(cfg, seq, token, reason):
     st = api(cfg, "teambus_fail", seq, token, reason, fetch="value")
+    journal_append({"event": "outcome", "seq": seq, "member": cfg.get("member"),
+                    "outcome": "failed", "note": reason, "source": "store-fail"})
     print("seq=%d returned as %s" % (seq, st))
     return 0
+
+
+def cmd_journal(cfg, action, seq, outcome=None, note_text=None):
+    """Worker-side journal commands. `heartbeat` proves the worker holding
+    a claim is still alive, so a lease keeper keeps its lease renewed.
+    `outcome` records a durable result for a claim whose lease was already
+    lost: a reconciler completes or holds the store row from this record
+    instead of replaying the work. Neither touches the store."""
+    me = cfg.get("member")
+    if action == "heartbeat":
+        journal_append({"event": "heartbeat", "seq": seq, "member": me,
+                        "source": "worker"})
+        print("journal heartbeat recorded for seq=%d" % seq)
+        return 0
+    if action == "outcome":
+        if outcome not in ("completed", "failed"):
+            raise SystemExit("teambus: --outcome must be completed or failed")
+        journal_append({"event": "outcome", "seq": seq, "member": me,
+                        "outcome": outcome, "note": note_text,
+                        "source": "worker-report"})
+        print("journal outcome '%s' recorded for seq=%d" % (outcome, seq))
+        return 0
+    if action == "show":
+        for rec in journal_records(seq):
+            print(json.dumps(rec))
+        return 0
+    raise SystemExit("teambus: unknown journal action '%s'" % action)
 
 
 def cmd_release(cfg, seq):
@@ -748,6 +840,22 @@ def main(argv):
         if len(rest) != 1:
             raise SystemExit("usage: teambus.py history <member|key> [--limit N]")
         return cmd_history(cfg, rest[0], limit)
+    if cmd == "journal":
+        if not rest:
+            raise SystemExit("usage: teambus.py journal heartbeat|outcome|show ...")
+        action = rest[0]
+        if action == "show":
+            return cmd_journal(cfg, "show", _take(rest, "--seq", int))
+        seq = _take(rest, "--seq", int)
+        if seq is None:
+            raise SystemExit("usage: teambus.py journal %s --seq N" % action)
+        if action == "outcome":
+            outcome = _take(rest, "--outcome")
+            note_text = _take(rest, "--note")
+            return cmd_journal(cfg, "outcome", seq, outcome, note_text)
+        if action == "heartbeat":
+            return cmd_journal(cfg, "heartbeat", seq)
+        raise SystemExit("teambus: unknown journal action '%s'" % action)
     if cmd == "retire":
         if len(rest) < 2:
             raise SystemExit("usage: teambus.py retire <key> <reason...>")

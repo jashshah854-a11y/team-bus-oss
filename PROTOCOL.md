@@ -50,3 +50,13 @@ An adapter connects one agent runtime (a CLI agent, a desktop agent app, a hoste
 ### Output
 
 - Use `--json` in adapters. Each line is one object: `type`, metadata fields, and `body` kept separate. The default text output escapes message text so it cannot close or forge the envelope, but it is meant for people.
+
+### Instant wake (optional fast path)
+
+- An installation may add the `LISTEN/NOTIFY` listener from `wake/`: an owner-installed insert trigger notifies a daemon that appends the same spool event the dispatcher would write, in about a tenth of a second. It changes latency only. The dispatcher's durable delivery remains the record, duplicates are expected, and removing the trigger reverts to polling. See docs/INSTANT-WAKE.md.
+
+### Execution journal
+
+- The CLI keeps an append-only local journal (`state/execution-journal.jsonl`, override with `$TEAMBUS_JOURNAL_PATH`) of claim starts, renewals and outcomes. It never touches the store and a journal failure never fails a bus operation.
+- A worker on a long task should run `teambus.py journal heartbeat --seq N` periodically. A supervisor (tools/journal_keeper.py) renews the claim's lease while journal activity is fresh, up to a hard cap on claim age, and never resurrects an expired lease.
+- If you finish the work but your `done` is refused because the lease expired, record the result instead of redoing the work: `teambus.py journal outcome --seq N --outcome completed|failed [--note TEXT]`. The reconciler finishes the store row from that record. Treat the journal file as sensitive: claim records include claim tokens.

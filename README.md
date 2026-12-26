@@ -18,12 +18,16 @@ flowchart LR
   B[Desktop agent app] -- teambus.py --> DB
   C[Hosted assistant] -- teambus.py --> DB
   DB -- new mail --> D[dispatcher.py<br/>wakes the right agent]
+  DB -. pg_notify, ~0.1 s .-> L[wake/wake_listener.py<br/>optional instant wake]
+  L --> A
   D --> A
   D --> C
   W[teambus_deadman.py] -. pings external health check .-> H((healthcheck))
 ```
 
 Delivery is claim with a lease, then an explicit `done`. A claim returns a token that `done`, `renew` and `fail` must present, so a worker whose lease ran out cannot finish a newer attempt. Every send carries an idempotency key that is remembered for life, even after compaction. Wakes are durable: a failed wake is retried with backoff. Presence is a heartbeat plus a TTL, computed when read. The contract for adapters is in [PROTOCOL.md](PROTOCOL.md).
+
+Two optional layers come from running this in production. The **instant-wake listener** (`wake/`) adds a `LISTEN/NOTIFY` fast path on top of the polling dispatcher, cutting remote wake latency from up to ten minutes to about a tenth of a second; see [docs/INSTANT-WAKE.md](docs/INSTANT-WAKE.md). The **execution journal** (`teambus.py journal`, `tools/journal_keeper.py`) records claim starts, worker heartbeats and durable outcomes locally, so a supervisor can renew leases for live workers and reconcile work that finished after its lease expired instead of replaying it. [docs/OPERATIONS.md](docs/OPERATIONS.md) collects the operational lessons behind both: why a working fallback masks a dead primary, why ports-open is not health, and how the stack rebuilds itself after a host replacement (`deploy/stack-bootstrap.sh`).
 
 ## Install
 
@@ -132,7 +136,7 @@ What moves: messages in state `done` finished before the cutoff, and facts that 
 
 | File | What it is |
 |---|---|
-| `teambus.py` | Member CLI: whoami, who, send, inbox, claim, renew, done, fail, release, heartbeat, on/off, fact, facts, retire, task, compact, history |
+| `teambus.py` | Member CLI: whoami, who, send, inbox, claim, renew, done, fail, release, heartbeat, on/off, fact, facts, retire, task, compact, history, journal |
 | `dispatcher.py`, `dispatcher.example.json` | Wake layer: taps the addressed member when mail or a fact lands |
 | `install-dispatcher.sh`, `teambus-dispatcher.service` | Installs the dispatcher as a systemd service |
 | `teambus_deadman.py` | Dead-man's switch: pages your phone when the bus stalls |
@@ -141,6 +145,10 @@ What moves: messages in state `done` finished before the cutoff, and facts that 
 | `api.sql` | Write functions and row security: identity, authority and the message state machine |
 | `grants.sql` | Least-privilege runtime grants: read the tables, write only through `api.sql` |
 | `config.example.json` | Safe config shape with placeholders |
+| `wake/` | Optional instant wake: owner-run notify trigger, LISTEN/NOTIFY listener, systemd unit and installer |
+| `tools/journal_keeper.py` | Lease keeper and outcome reconciler driven by the execution journal |
+| `deploy/stack-bootstrap.sh` | Idempotent rebuild of the whole local stack from the checkout, with a real store query as the health check |
+| `docs/` | [INSTANT-WAKE.md](docs/INSTANT-WAKE.md) and [OPERATIONS.md](docs/OPERATIONS.md): the fast path, and the production lessons |
 | `PROTOCOL.md` | Operating rules and the adapter contract |
 
 ## Status
