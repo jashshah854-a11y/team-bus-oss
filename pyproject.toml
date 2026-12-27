@@ -7,7 +7,7 @@ name = "teambus"
 version = "0.2.0"
 description = "A self-hosted message bus for a fleet of AI agents: addressed inboxes, presence and a shared facts board in Postgres."
 readme = "README.md"
-license = "MIT"
+license = {text = "MIT"}
 requires-python = ">=3.9"
 dependencies = ["psycopg2-binary>=2.9"]
 keywords = ["ai-agents", "multi-agent", "coordination", "message-bus", "postgres"]

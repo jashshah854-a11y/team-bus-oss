@@ -2,6 +2,8 @@ name: test
 
 on:
   push:
+    branches: [main]
+    tags: ['**']
   pull_request:
   workflow_dispatch:
 
@@ -21,7 +23,7 @@ jobs:
       TEAMBUS_TEST_DSN: "host=localhost port=5432 user=postgres password=ci-only-throwaway dbname=postgres"
     strategy:
       matrix:
-        python-version: ["3.11", "3.12", "3.13"]
+        python-version: ["3.9", "3.10", "3.11", "3.12", "3.13"]
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-python@v5
@@ -30,3 +32,9 @@ jobs:
       - run: python -m pip install --upgrade pip
       - run: python -m pip install .
       - run: python -m unittest discover -s tests -v
+      - name: Run the demo (local PostgreSQL binaries)
+        if: matrix.python-version == '3.13'
+        run: TEAMBUS_PG_BIN="$(ls -d /usr/lib/postgresql/*/bin | tail -1)" python demo/run.py
+      - name: Run the demo (Docker)
+        if: matrix.python-version == '3.13'
+        run: python demo/run.py --docker
