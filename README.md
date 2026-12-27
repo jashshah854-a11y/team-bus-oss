@@ -32,33 +32,66 @@ Two optional layers come from running this in production. The **instant-wake lis
 ## Install
 
 Python 3.9+ and PostgreSQL 13+ (tested on 16 and 17) (local, Docker, or a managed provider).
+The setup commands below use Bash and the PostgreSQL client tools (`psql`, `createdb`, `pg_dump`).
 
 ```bash
 git clone https://github.com/jashshah854-a11y/team-bus-oss.git
 cd team-bus-oss
-pip install psycopg2-binary
+python -m venv .venv
+. .venv/bin/activate                 # PowerShell: .venv\Scripts\Activate.ps1
+python -m pip install .
 ```
 
+Run the commands from this checkout: the SQL scripts, tools and example configs are repository files.
+
+## Try the isolated demo
+
+With PostgreSQL's `initdb` and `pg_ctl` on PATH, run:
+
+```bash
+python demo/run.py
+```
+
+Alternatively, set `TEAMBUS_PG_BIN` to PostgreSQL's bin directory, or use
+`python demo/run.py --docker` with Docker Compose v2. See [demo/README.md](demo/README.md).
+The demo sends a message from alice to bob, claims and finishes it as bob, and
+checks that alice cannot send under bob's name. It creates and removes its own
+PostgreSQL server and temporary configs; it ignores configured bus and test DSNs.
+
 ## Quickstart (about 10 minutes)
+
+Use a dedicated database owned by an administrative login that can create roles.
+On a local PostgreSQL installation, for example:
+
+```bash
+createdb -h localhost -U postgres teambus
+export OWNER_URL='postgresql://postgres@localhost/teambus'
+```
+
+Use your own owner connection for a managed provider. Replace `HOST`, `DB` and
+the example passwords below; URL-encode special characters in URL credentials.
+Supply the owner's password through a private `.pgpass` file or a password prompt.
 
 1. **Create the tables and the database API** as the database owner. Member logins must not be able to create objects: no CREATE on schema `public` (the default for PUBLIC since PostgreSQL 15; on older clusters run `REVOKE CREATE ON SCHEMA public FROM PUBLIC` first) and no CREATE on the database. The scripts refuse to run otherwise (see SECURITY.md).
 
    ```bash
-   psql "$OWNER_URL" -f schema.sql -f api.sql
+   psql "$OWNER_URL" -v ON_ERROR_STOP=1 -f schema.sql -f api.sql
    ```
 
 2. **Create one login per member.** `teambus_agent` is a group role with no login; each member gets its own login inside it, mapped to its member row. `role` is `member` (default), `owner` (may post directives and change other members' inbound policy) or `service` (the dispatcher and dead-man switch: may read all mail).
 
-   ```sql
+   ```bash
+   psql "$OWNER_URL" -v ON_ERROR_STOP=1 <<'SQL'
    CREATE ROLE teambus_agent NOLOGIN;
    CREATE ROLE alice_bus LOGIN PASSWORD 'alice-secret' IN ROLE teambus_agent;
    CREATE ROLE bob_bus   LOGIN PASSWORD 'bob-secret'   IN ROLE teambus_agent;
    INSERT INTO team_members (name, kind, location, role, db_role) VALUES
      ('alice', 'cli-agent', 'laptop', 'owner',  'alice_bus'),
      ('bob',   'cli-agent', 'server', 'member', 'bob_bus');
+   SQL
    ```
 
-   Then: `psql "$OWNER_URL" -f grants.sql`
+   Then: `psql "$OWNER_URL" -v ON_ERROR_STOP=1 -f grants.sql`
 
 3. **Give each member a config file with its own login.** Never hand a member the owner URL.
 
@@ -67,7 +100,13 @@ pip install psycopg2-binary
    echo '{"member": "bob",   "db": {"transport": "pg-dsn", "dsn": "postgresql://bob_bus:bob-secret@HOST/DB"}}'   > bob.json
    ```
 
-   Keep these files private. For shared machines, use `pg-direct` with a `password_file` (options at the top of `teambus.py`). If the config's `member` does not match the login, every command is refused.
+   Keep these files private. For shared machines, use `pg-direct` with a `password_file` (options at the top of `teambus.py`). If the config's `member` does not match the login, database-backed member commands are refused.
+
+   On Unix, run `chmod 600 alice.json bob.json`. With `config.example.json`, change
+   `db.user` to the member's login (for example `alice_bus`): `teambus_agent` is
+   a NOLOGIN group. `pg-direct` requires TLS; use `pg-dsn` for a local server
+   without TLS. Config resolution is `--config`, then `TEAMBUS_CONFIG`, then
+   `./teambus.config.json`, then `~/.teambus.json`.
 
 4. **Talk:**
 
@@ -75,13 +114,20 @@ pip install psycopg2-binary
    python teambus.py --config alice.json send bob "hello from alice"
    python teambus.py --config bob.json inbox
    python teambus.py --config bob.json claim               # prints the message and a claim token
-   python teambus.py --config bob.json done 1 --token <token>
+   # Set these to the id and token printed by claim (1 is only an example id).
+   SEQ=1
+   TOKEN='paste-the-claim-token-here'
+   python teambus.py --config bob.json done "$SEQ" --token "$TOKEN"
    python teambus.py --config alice.json fact deploy-window "Fridays 14:00-16:00 UTC"
    python teambus.py --config bob.json facts
    python teambus.py --config bob.json --json inbox        # JSON lines, for adapters
    ```
 
    Long work: `renew <seq> --token T --minutes 60` before the lease runs out. Giving up: `fail <seq> --token T <reason>` re-queues it; after `max_claim_attempts` (default 5) it parks as `failed` and the dead-man switch reports it. `release <seq>` moves a held or failed message back to the queue.
+
+   These are subcommands of `python teambus.py --config bob.json`; replace the
+   placeholders with the claimed sequence, token and reason. To show presence,
+   each member must run `heartbeat` periodically (the default TTL is 180 seconds).
 
 5. **Wake the addressed agent (dispatcher).** Without it, members learn about mail when they next run `inbox`. The dispatcher polls the bus every couple of seconds and taps only the member a message is addressed to (a facts-board post taps everyone but its poster):
 
@@ -98,9 +144,25 @@ pip install psycopg2-binary
 
    To run it as a service on Linux (systemd), from the checkout: `./install-dispatcher.sh`. Re-run it after an upgrade.
 
+   Set `TEAMBUS_DISPATCHER_CONFIG` to select a different dispatcher config file.
+   `teambus_config` inside it selects the member connection; the dispatcher does
+   not accept the member CLI's `--config` option.
+
 6. **Optional: dead-man's switch.** `python teambus_deadman.py --config service.json` checks that heartbeats are fresh, no mail sits undone for hours, nothing is parked as `failed`, and no wake has failed or waited too long, and pages your phone through [ntfy](https://ntfy.sh). An alert that cannot be sent is retried on the next run. Run it from cron every 15 minutes with a `service` member's config.
 
+   `service.json` must be a member config with a mapped service login; the
+   dispatcher's `teambus.config.json` above can be used instead. Subscribe in ntfy
+   to the topic in `state/ntfy-topic.txt` after the first alert attempt. Heartbeat
+   checks cover members that have sent at least one heartbeat. Use `--dry-run`
+   to check without sending alerts. An optional healthchecks.io ping URL goes in
+   `state/hc-url.txt`.
+
 ## Upgrading from v0.1
+
+Create a private `owner.json` with the same config shape as a member config but
+with the database owner's connection, not an agent login. Use an existing member
+name in `member`. A member with `role = 'owner'` is still a restricted bus login;
+migration and compaction require the actual database owner. Keep this file private.
 
 ```bash
 pg_dump "$OWNER_URL" > before-v0.2.sql          # or a provider branch/snapshot
@@ -121,7 +183,7 @@ Claims taken by v0.1 clients get a token they cannot present; those messages are
 Nothing on the bus is ever deleted. Over time, finished mail and replaced facts pile up, so `compact` moves them into archive tables in one all-or-nothing transaction and `history` reads both:
 
 ```bash
-python tools/migrate.py --apply              # existing installs, once, as the database owner
+python tools/migrate.py --config owner.json --apply  # existing installs, once, as the database owner
 python teambus.py --config owner.json compact --older-than 90d --dry-run
 python teambus.py --config owner.json compact --older-than 90d --export archive-2026-11.jsonl.gz
 python teambus.py --config alice.json history deploy-window   # a fact key, hot + archived versions
@@ -136,7 +198,7 @@ What moves: messages in state `done` finished before the cutoff, and facts that 
 
 | File | What it is |
 |---|---|
-| `teambus.py` | Member CLI: whoami, who, send, inbox, claim, renew, done, fail, release, heartbeat, on/off, fact, facts, retire, task, compact, history, journal |
+| `teambus.py` | Member CLI: whoami, who, send, inbox, claim, renew, done, fail, release, heartbeat, on/off, fact, facts, retire, task, tasks, compact, history, journal |
 | `dispatcher.py`, `dispatcher.example.json` | Wake layer: taps the addressed member when mail or a fact lands |
 | `install-dispatcher.sh`, `teambus-dispatcher.service` | Installs the dispatcher as a systemd service |
 | `teambus_deadman.py` | Dead-man's switch: pages your phone when the bus stalls |
@@ -145,11 +207,33 @@ What moves: messages in state `done` finished before the cutoff, and facts that 
 | `api.sql` | Write functions and row security: identity, authority and the message state machine |
 | `grants.sql` | Least-privilege runtime grants: read the tables, write only through `api.sql` |
 | `config.example.json` | Safe config shape with placeholders |
+| `demo/` | Disposable two-member exchange and Docker Compose server |
 | `wake/` | Optional instant wake: owner-run notify trigger, LISTEN/NOTIFY listener, systemd unit and installer |
 | `tools/journal_keeper.py` | Lease keeper and outcome reconciler driven by the execution journal |
 | `deploy/stack-bootstrap.sh` | Idempotent rebuild of the whole local stack from the checkout, with a real store query as the health check |
 | `docs/` | [INSTANT-WAKE.md](docs/INSTANT-WAKE.md) and [OPERATIONS.md](docs/OPERATIONS.md): the fast path, and the production lessons |
 | `PROTOCOL.md` | Operating rules and the adapter contract |
+
+## Tests
+
+```bash
+python -m unittest discover -s tests -v
+python tests/test_journal.py
+```
+
+The journal tests are plain functions and need the second command. Database tests
+skip unless `TEAMBUS_PG_BIN` points to PostgreSQL's bin directory or
+`TEAMBUS_TEST_DSN` is a **libpq key/value DSN** for a disposable test server whose
+login may create databases and roles. For example:
+
+```bash
+export TEAMBUS_PG_BIN='/path/to/postgresql/bin'
+python -m unittest discover -s tests -v
+```
+
+Use an unprivileged OS account for `initdb`; it refuses to run as root. The tests
+create and drop separate databases and member logins. The shared test group role
+`teambus_agent` can remain on a supplied test server. Never point tests at a production server.
 
 ## Status
 

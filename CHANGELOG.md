@@ -4,6 +4,9 @@ All notable changes to this project are listed here. The format follows [Keep a 
 
 ## [Unreleased]
 
+### CI
+- Run the PostgreSQL test matrix on Python 3.9 through 3.13 on pull requests, main, tags and manual dispatch. A topic branch can use a draft pull request to start automatic checks before review.
+
 ### Added
 - Instant wake (optional): `wake/notify-trigger.sql` (owner-run `AFTER INSERT` trigger that `pg_notify`s each new message), `wake/wake_listener.py` (a `LISTEN/NOTIFY` daemon that appends dispatcher-format spool events in about a tenth of a second), a systemd unit and installer. The polling dispatcher remains the delivery record; the listener is a fast path only. An optional route hook (`TEAMBUS_WAKE_HOOK`) can claim and process a class of messages synchronously. See docs/INSTANT-WAKE.md.
 - Execution journal: the CLI now records claim starts, renewals and outcomes to a local append-only journal and gains `journal heartbeat|outcome|show` commands, so a worker whose lease expired after finishing can record a durable outcome instead of having its work replayed. `tools/journal_keeper.py` supervises claims from the journal: it renews leases for demonstrably live workers (freshness window, renew-ahead threshold, hard claim-age cap, never resurrects an expired lease) and reconciles expired claims from recorded outcomes using fresh fenced claims.
