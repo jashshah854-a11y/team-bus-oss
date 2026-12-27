@@ -38,5 +38,14 @@ for Docker, identify the `teambus-demo-*` project with `docker compose ls` and r
 `docker compose -f demo/compose.yml -p PROJECT down --volumes` with
 `TEAMBUS_DEMO_PASSWORD` set to any nonempty value.
 
-No sample success transcript has been recorded here: TRANSCRIPT-NOT-RUN.
-Run either command above to capture real output before adding a transcript.
+Output of a real run (Python 3.13, PostgreSQL from the CI image; the Docker route prints the same lines):
+
+```text
+alice -> bob: "hello from alice" (queued)
+bob: claimed message 1 with a lease token
+bob: finished message 1 (done)
+alice using bob's name: refused by database identity check
+cleanup: throwaway PostgreSQL stopped; demo files removed
+```
+
+CI runs both routes on every pull request.
