@@ -32,3 +32,9 @@ jobs:
       - run: python -m pip install --upgrade pip
       - run: python -m pip install .
       - run: python -m unittest discover -s tests -v
+      - name: Run the demo (local PostgreSQL binaries)
+        if: matrix.python-version == '3.13'
+        run: TEAMBUS_PG_BIN="$(ls -d /usr/lib/postgresql/*/bin | tail -1)" python demo/run.py
+      - name: Run the demo (Docker)
+        if: matrix.python-version == '3.13'
+        run: python demo/run.py --docker
