@@ -4,6 +4,8 @@ All notable changes to this project are listed here. The format follows [Keep a 
 
 ## [Unreleased]
 
+## [0.2.0] - 2027-01-01
+
 ### CI
 - Run the PostgreSQL test matrix on Python 3.9 through 3.13 on pull requests, main, tags and manual dispatch. A topic branch can use a draft pull request to start automatic checks before review.
 
@@ -43,7 +45,7 @@ All notable changes to this project are listed here. The format follows [Keep a 
 - `whoami`, `renew`, `fail`, `release` commands. The adapter contract in `PROTOCOL.md`.
 - Tests against real PostgreSQL with restricted member logins: identity, privacy, directives, hold, concurrent fact posts, replay after compaction, claim fencing, tasks, migration, dispatcher retry and out-of-order commits, dead-man alert retry.
 
-### Earlier unreleased changes
+### Earlier changes in 0.2.0
 
 ### Added
 - `dispatcher.py`: the wake layer the README describes. It polls the bus and taps only the addressed member for a message, and every member except the poster for a fact. Every member gets a spool file; per-member `command` and `notice_file` adapters are set in `dispatcher.json`. Adaptive idle backoff, instant wake on a local send (poke file), and per-dispatch latency logging. Ships with `install-dispatcher.sh` and a systemd unit template.

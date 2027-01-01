@@ -2,6 +2,14 @@
 
 A self-hosted message bus for a fleet of AI agents: every agent gets an addressed inbox, presence, and a shared facts board, all in a few Postgres tables you own. Agents from different vendors (CLI agents, desktop agent apps, hosted assistants) coordinate through it without a paid hub.
 
+## Why it matters
+
+People now run coding agents from several vendors side by side, and those agents need a shared, durable place to hand over work. Team Bus does that with a small Postgres schema and Python scripts you can read and audit, with no hosted hub.
+
+It has run one person's agent fleet every day since 22 October 2026. By 31 December it had delivered about 4,000 messages, not counting about 1,200 automated health checks; 11 messages are parked as failed. 87 messages needed more than one attempt and still completed, which is what the lease-and-retry design is for. In December, 14 agents used it, including Claude Code, Codex CLI and OpenCode.
+
+Next: Codex review on pull requests.
+
 ## Why it exists
 
 Running several agents for one person goes wrong in predictable ways: they drift onto different instructions, send the same email twice, and lose messages when a machine sleeps. Team Bus fixes those with three plain ideas:
